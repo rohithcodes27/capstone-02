@@ -1,4 +1,5 @@
 import pytest
+from structlog.testing import capture_logs
 
 from app.models import DeviceCreate
 from app.repositories.device_repository import InMemoryDeviceRepository
@@ -34,6 +35,17 @@ def test_registration(service_and_repository) -> None:
     assert device.status == "online"
     assert service.get("router-01") == device
     assert service.list() == [device]
+
+
+def test_registration_logs_info_event(service_and_repository) -> None:
+    service, _ = service_and_repository
+
+    with capture_logs() as log_events:
+        service.register(make_device())
+
+    assert log_events == [
+        {"event": "device_registered", "device_id": "router-01", "log_level": "info"}
+    ]
 
 
 def test_empty_device_summary(service_and_repository) -> None:
@@ -88,8 +100,11 @@ def test_duplicate_registration_raises_device_already_exists(service_and_reposit
 def test_get_missing_device_raises_device_not_found(service_and_repository) -> None:
     service, _ = service_and_repository
 
-    with pytest.raises(DeviceNotFoundError):
-        service.get("missing-device")
+    with capture_logs() as log_events:
+        with pytest.raises(DeviceNotFoundError):
+            service.get("missing-device")
+
+    assert log_events == []
 
 
 def test_updating_missing_device_raises_device_not_found(service_and_repository) -> None:
@@ -129,3 +144,18 @@ def test_repeated_offline_update_does_not_create_another_alert(service_and_repos
     service.update_status("router-01", "offline")
 
     assert len(repository.list_alerts()) == 1
+
+
+def test_offline_transition_logs_status_and_alert_events_once(service_and_repository) -> None:
+    service, _ = service_and_repository
+    service.register(make_device())
+
+    with capture_logs() as log_events:
+        service.update_status("router-01", "offline")
+        service.update_status("router-01", "offline")
+
+    assert [entry["event"] for entry in log_events] == [
+        "offline_alert_created",
+        "device_status_changed",
+    ]
+    assert all(entry["device_id"] == "router-01" for entry in log_events)
